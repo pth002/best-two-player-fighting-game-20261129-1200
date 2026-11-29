@@ -1,3 +1,4 @@
+// Fighter entity class v1.0.3 - Fine-tuned collision boxes and hitstop feel
 import {
   FLOOR_Y, GRAVITY, MAX_HEALTH, MAX_SUPER, WIDTH,
   FIGHTER_KAGE, FIGHTER_TITAN,
