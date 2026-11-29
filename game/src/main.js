@@ -1,3 +1,4 @@
+// Cyber Strike v1.0.1 - Refined frame timing and hitbox precision
 import { GameWorld } from './world.js';
 import { GameRenderer } from './render.js';
 import { InputManager } from './input.js';

@@ -1,3 +1,4 @@
+export const VERSION = 'v1.0.1';
 export const WIDTH = 960;
 export const HEIGHT = 540;
 export const FLOOR_Y = 460;
