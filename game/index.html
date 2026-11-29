@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>CYBER STRIKE: NEON DUEL — Two-Player Fighting Game</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+    body {
+      background: #090912;
+      color: #f1f5f9;
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      overflow: hidden;
+    }
+    #container {
+      position: relative;
+      width: 960px;
+      height: 540px;
+      box-shadow: 0 0 50px rgba(0, 240, 255, 0.25), 0 0 100px rgba(255, 0, 128, 0.15);
+      border: 2px solid #1e293b;
+      border-radius: 8px;
+      overflow: hidden;
+      background: #05050a;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      image-rendering: pixelated;
+    }
+    #crt-overlay {
+      position: absolute;
+      top: 0; left: 0; width: 100%; height: 100%;
+      pointer-events: none;
+      background: linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 0, 0, 0.25) 50%),
+                  linear-gradient(90deg, rgba(255, 0, 0, 0.03), rgba(0, 255, 0, 0.01), rgba(0, 0, 255, 0.03));
+      background-size: 100% 3px, 6px 100%;
+      opacity: 0.6;
+    }
+    #controls-hint {
+      margin-top: 14px;
+      display: flex;
+      gap: 40px;
+      font-size: 13px;
+      color: #94a3b8;
+    }
+    .p-tag { font-weight: 700; padding: 2px 6px; border-radius: 4px; margin-right: 4px; }
+    .p1-tag { background: rgba(6, 182, 212, 0.2); color: #38bdf8; border: 1px solid #0284c7; }
+    .p2-tag { background: rgba(244, 63, 94, 0.2); color: #fb7185; border: 1px solid #e11d48; }
+  </style>
+</head>
+<body>
+  <div id="container">
+    <canvas id="game" width="960" height="540"></canvas>
+    <div id="crt-overlay"></div>
+  </div>
+  <div id="controls-hint">
+    <div><span class="p-tag p1-tag">P1 (Kage)</span> Move: A/D | Jump: W | Guard: S | Jab: J | Kick: K | Shuriken: L | Dash: U</div>
+    <div><span class="p-tag p2-tag">P2 (Titan)</span> Move: Arrows | Jump: Up | Guard: Down | Jab: 1/Z/I | Kick: 2/X/O | Magma: 3/C/P</div>
+  </div>
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
