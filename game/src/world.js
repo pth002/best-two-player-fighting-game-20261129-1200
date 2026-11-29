@@ -1,180 +1,276 @@
-import { Fighter } from './fighter.js';
-import { Projectile } from './projectiles.js';
-import { ParticleSystem } from './particles.js';
-import { FIGHTER_KAGE, FIGHTER_TITAN, ROUND_TIME, MAX_HEALTH } from './config.js';
-import { playSound } from './audio.js';
+/**
+ * CYBER STRIKE: Neon Duel - GameWorld Simulation Engine
+ * Handles stage arena boundaries, physics constraints, pushback resolution,
+ * hit detection, match round timers, KO detection, and round resets.
+ */
+
+import { FighterState } from './fighter.js';
+
+export const MatchState = {
+  INTRO: 'intro',
+  FIGHTING: 'fighting',
+  ROUND_OVER: 'round_over',
+  MATCH_OVER: 'match_over'
+};
 
 export class GameWorld {
-  constructor() {
-    this.p1 = new Fighter(1, FIGHTER_KAGE, 280, 1);
-    this.p2 = new Fighter(2, FIGHTER_TITAN, 680, -1);
-    this.projectiles = [];
-    this.particles = new ParticleSystem();
-    this.timer = ROUND_TIME;
-    this.ticks = 0;
-    this.round = 1;
-    this.state = 'title'; // 'title', 'fight', 'ko', 'victory'
-    this.screenShake = 0;
-    this.winner = null;
-    this.message = 'PRESS SPACE TO FIGHT';
-  }
+  constructor(fighter1, fighter2, options = {}) {
+    this.fighter1 = fighter1;
+    this.fighter2 = fighter2;
 
-  startRound() {
-    this.p1.health = MAX_HEALTH;
-    this.p1.lagHealth = MAX_HEALTH;
-    this.p1.x = 280;
-    this.p1.y = 460;
-    this.p1.state = 'idle';
-
-    this.p2.health = MAX_HEALTH;
-    this.p2.lagHealth = MAX_HEALTH;
-    this.p2.x = 680;
-    this.p2.y = 460;
-    this.p2.state = 'idle';
-
-    this.projectiles = [];
-    this.timer = ROUND_TIME;
-    this.state = 'fight';
-    this.message = `ROUND ${this.round} - FIGHT!`;
-    setTimeout(() => { if (this.state === 'fight') this.message = ''; }, 1500);
-  }
-
-  update(inputMgr) {
-    if (this.screenShake > 0) this.screenShake *= 0.85;
-
-    if (this.state === 'title') {
-      if (inputMgr.isStart()) {
-        this.round = 1;
-        this.startRound();
-      }
-      return;
+    if (fighter1 && fighter2) {
+      fighter1.setOpponent(fighter2);
+      fighter2.setOpponent(fighter1);
     }
 
-    if (this.state === 'victory') {
-      if (inputMgr.isStart()) {
-        this.p1.roundsWon = 0;
-        this.p2.roundsWon = 0;
-        this.round = 1;
-        this.startRound();
-      }
-      return;
-    }
-
-    this.ticks += 1;
-    if (this.ticks % 60 === 0 && this.timer > 0 && this.state === 'fight') {
-      this.timer -= 1;
-      if (this.timer === 0) this.checkTimeOut();
-    }
-
-    const p1In = inputMgr.getP1();
-    const p2In = inputMgr.getP2();
-
-    const spawnProj = (ownerId, x, y, dir, type) => {
-      this.projectiles.push(new Projectile(ownerId, x, y, dir, type));
+    // Arena Spatial Constraints
+    this.bounds = {
+      left: options.minX ?? 40,
+      right: options.maxX ?? 920,
+      floor: options.floorY ?? 500
     };
 
-    this.p1.update(p1In, this.p2, spawnProj);
-    this.p2.update(p2In, this.p1, spawnProj);
+    // Match Rules & Timing
+    this.roundDurationSeconds = options.roundDuration ?? 99;
+    this.maxRoundsToWin = options.roundsToWin ?? 2;
+    this.fps = options.fps ?? 60;
 
-    // Collision detection: Melee attacks
-    this.checkMelee(this.p1, this.p2);
-    this.checkMelee(this.p2, this.p1);
+    // Match State
+    this.currentRound = 1;
+    this.p1RoundWins = 0;
+    this.p2RoundWins = 0;
+    this.state = MatchState.INTRO;
+    this.stateTimer = 120; // 2 seconds intro countdown
+    this.roundTicks = this.roundDurationSeconds * this.fps;
+    this.winner = null;
 
-    // Update & check projectiles
-    for (let i = this.projectiles.length - 1; i >= 0; i--) {
-      const proj = this.projectiles[i];
-      proj.update();
-      if (!proj.active) {
-        this.projectiles.splice(i, 1);
-        continue;
-      }
+    // Events callback registry
+    this.onHitCallbacks = [];
+    this.onRoundEndCallbacks = [];
+    this.onMatchEndCallbacks = [];
 
-      const target = proj.ownerId === 1 ? this.p2 : this.p1;
-      const thbox = target.getHurtbox();
-      const phbox = proj.getHitbox();
-
-      if (this.intersects(phbox, thbox)) {
-        const res = target.receiveHit(proj.damage, 'projectile', proj.x);
-        if (res.blocked) {
-          this.particles.spawnBlock(proj.x, proj.y);
-        } else {
-          this.particles.spawnHit(proj.x, proj.y, proj.type === 'shuriken' ? '#00f0ff' : '#ff5500', 16);
-          this.screenShake = 6;
-        }
-        proj.active = false;
-        this.projectiles.splice(i, 1);
-        this.checkKO();
-      }
-    }
-
-    this.particles.update();
+    // Initialize initial spawn positions
+    this.resetPositions();
   }
 
-  checkMelee(attacker, defender) {
+  resetPositions() {
+    if (!this.fighter1 || !this.fighter2) return;
+
+    this.fighter1.x = 240;
+    this.fighter1.y = this.bounds.floor;
+    this.fighter1.groundY = this.bounds.floor;
+    this.fighter1.vx = 0;
+    this.fighter1.vy = 0;
+    this.fighter1.facing = 1;
+    this.fighter1.health = this.fighter1.maxHealth;
+    this.fighter1.changeState(FighterState.IDLE);
+
+    this.fighter2.x = 720;
+    this.fighter2.y = this.bounds.floor;
+    this.fighter2.groundY = this.bounds.floor;
+    this.fighter2.vx = 0;
+    this.fighter2.vy = 0;
+    this.fighter2.facing = -1;
+    this.fighter2.health = this.fighter2.maxHealth;
+    this.fighter2.changeState(FighterState.IDLE);
+  }
+
+  startNewRound() {
+    this.resetPositions();
+    this.roundTicks = this.roundDurationSeconds * this.fps;
+    this.state = MatchState.FIGHTING;
+  }
+
+  onHit(cb) {
+    this.onHitCallbacks.push(cb);
+  }
+
+  onRoundEnd(cb) {
+    this.onRoundEndCallbacks.push(cb);
+  }
+
+  onMatchEnd(cb) {
+    this.onMatchEndCallbacks.push(cb);
+  }
+
+  getTimeLeft() {
+    return Math.max(0, Math.ceil(this.roundTicks / this.fps));
+  }
+
+  update(p1Inputs = {}, p2Inputs = {}) {
+    if (this.state === MatchState.INTRO) {
+      this.stateTimer--;
+      if (this.stateTimer <= 0) {
+        this.state = MatchState.FIGHTING;
+      }
+      return;
+    }
+
+    if (this.state === MatchState.ROUND_OVER) {
+      this.stateTimer--;
+      if (this.stateTimer <= 0) {
+        if (this.p1RoundWins >= this.maxRoundsToWin || this.p2RoundWins >= this.maxRoundsToWin) {
+          this.state = MatchState.MATCH_OVER;
+          this.winner = this.p1RoundWins >= this.maxRoundsToWin ? this.fighter1 : this.fighter2;
+          this.onMatchEndCallbacks.forEach(cb => cb(this.winner));
+        } else {
+          this.currentRound++;
+          this.startNewRound();
+        }
+      }
+      return;
+    }
+
+    if (this.state === MatchState.MATCH_OVER) {
+      return;
+    }
+
+    // Active Fight Update
+    this.roundTicks--;
+    this.fighter1.update(p1Inputs);
+    this.fighter2.update(p2Inputs);
+
+    // Arena Boundaries Enforcement
+    this.enforceArenaBounds(this.fighter1);
+    this.enforceArenaBounds(this.fighter2);
+
+    // Mutual Collision & Body Pushback
+    this.resolveFighterPushback(this.fighter1, this.fighter2);
+
+    // Combat Attack Hitbox Resolution
+    this.checkAttackCollisions(this.fighter1, this.fighter2);
+    this.checkAttackCollisions(this.fighter2, this.fighter1);
+
+    // Check KO or Time Out
+    this.checkRoundEndConditions();
+  }
+
+  enforceArenaBounds(fighter) {
+    const halfWidth = fighter.width / 2;
+    if (fighter.x - halfWidth < this.bounds.left) {
+      fighter.x = this.bounds.left + halfWidth;
+      fighter.vx = 0;
+    } else if (fighter.x + halfWidth > this.bounds.right) {
+      fighter.x = this.bounds.right - halfWidth;
+      fighter.vx = 0;
+    }
+
+    if (fighter.y > this.bounds.floor) {
+      fighter.y = this.bounds.floor;
+      fighter.vy = 0;
+      fighter.isGrounded = true;
+    }
+  }
+
+  resolveFighterPushback(f1, f2) {
+    const minDistance = (f1.width + f2.width) * 0.45;
+    const dx = f2.x - f1.x;
+    const distance = Math.abs(dx);
+
+    if (distance < minDistance) {
+      const overlap = minDistance - distance;
+      const pushDirection = dx >= 0 ? 1 : -1;
+      const halfOverlap = overlap / 2;
+
+      // Check corner conditions
+      const f1AtLeftCorner = (f1.x - f1.width / 2) <= this.bounds.left + 5;
+      const f1AtRightCorner = (f1.x + f1.width / 2) >= this.bounds.right - 5;
+      const f2AtLeftCorner = (f2.x - f2.width / 2) <= this.bounds.left + 5;
+      const f2AtRightCorner = (f2.x + f2.width / 2) >= this.bounds.right - 5;
+
+      if (f1AtLeftCorner || f1AtRightCorner) {
+        f2.x += pushDirection * overlap;
+      } else if (f2AtLeftCorner || f2AtRightCorner) {
+        f1.x -= pushDirection * overlap;
+      } else {
+        f1.x -= pushDirection * halfOverlap;
+        f2.x += pushDirection * halfOverlap;
+      }
+    }
+  }
+
+  checkAttackCollisions(attacker, defender) {
     const hitbox = attacker.getHitbox();
-    if (!hitbox) return;
+    if (!hitbox || attacker.hasHitCurrentAttack) return;
+
     const hurtbox = defender.getHurtbox();
 
-    if (this.intersects(hitbox, hurtbox)) {
-      const res = defender.receiveHit(hitbox.damage, hitbox.type, attacker.x, hitbox.type === 'kick');
-      attacker.hitstop = 4;
-      if (res.blocked) {
-        this.particles.spawnBlock(hitbox.x + hitbox.w / 2, hitbox.y + hitbox.h / 2);
-      } else {
-        attacker.combo += 1;
-        attacker.comboTimer = 90;
-        this.particles.spawnHit(
-          hitbox.x + hitbox.w / 2,
-          hitbox.y + hitbox.h / 2,
-          attacker.type === FIGHTER_KAGE ? '#00f0ff' : '#ff4400',
-          hitbox.type === 'kick' ? 18 : 10
-        );
-        this.screenShake = hitbox.type === 'kick' ? 9 : 4;
-      }
-      this.checkKO();
+    // Axis-Aligned Bounding Box (AABB) intersection check
+    const isIntersecting = (
+      hitbox.x < hurtbox.x + hurtbox.width &&
+      hitbox.x + hitbox.width > hurtbox.x &&
+      hitbox.y < hurtbox.y + hurtbox.height &&
+      hitbox.y + hitbox.height > hurtbox.y
+    );
+
+    if (isIntersecting) {
+      attacker.registerSuccessfulHit(hitbox.attack);
+      const isBlocked = defender.isBlocking && defender.isGrounded && defender.state !== FighterState.HIT;
+      const result = defender.takeHit(
+        hitbox.attack.damage,
+        isBlocked ? hitbox.attack.blockstun : hitbox.attack.hitstun,
+        hitbox.attack.knockback,
+        isBlocked
+      );
+
+      // Trigger callbacks
+      const impactPoint = {
+        x: (hitbox.x + hitbox.width / 2 + hurtbox.x + hurtbox.width / 2) / 2,
+        y: (hitbox.y + hitbox.height / 2 + hurtbox.y + hurtbox.height / 2) / 2
+      };
+
+      this.onHitCallbacks.forEach(cb => cb({
+        attacker,
+        defender,
+        attack: hitbox.attack,
+        blocked: isBlocked,
+        damage: result.damage,
+        point: impactPoint
+      }));
     }
   }
 
-  intersects(r1, r2) {
-    return !(r2.x > r1.x + r1.w || r2.x + r2.w < r1.x || r2.y > r1.y + r1.h || r2.y + r2.h < r1.y);
-  }
+  checkRoundEndConditions() {
+    const p1Dead = this.fighter1.health <= 0;
+    const p2Dead = this.fighter2.health <= 0;
+    const timeOut = this.roundTicks <= 0;
 
-  checkKO() {
-    if (this.state !== 'fight') return;
-    if (this.p1.health <= 0 || this.p2.health <= 0) {
-      this.state = 'ko';
-      playSound('ko');
-      const roundWinner = this.p1.health > 0 ? this.p1 : this.p2;
-      roundWinner.roundsWon += 1;
-      this.message = 'K.O.!';
+    if (p1Dead || p2Dead || timeOut) {
+      this.state = MatchState.ROUND_OVER;
+      this.stateTimer = 150; // 2.5 second victory fanfare before next round
 
-      setTimeout(() => {
-        if (this.p1.roundsWon >= 2 || this.p2.roundsWon >= 2) {
-          this.state = 'victory';
-          this.winner = this.p1.roundsWon >= 2 ? 'PLAYER 1 (KAGE)' : 'PLAYER 2 (TITAN)';
-          this.message = `${this.winner} WINS!`;
+      let roundWinner = null;
+      if (p1Dead && !p2Dead) {
+        roundWinner = this.fighter2;
+        this.p2RoundWins++;
+        this.fighter2.changeState(FighterState.VICTORY);
+      } else if (p2Dead && !p1Dead) {
+        roundWinner = this.fighter1;
+        this.p1RoundWins++;
+        this.fighter1.changeState(FighterState.VICTORY);
+      } else if (timeOut) {
+        if (this.fighter1.health > this.fighter2.health) {
+          roundWinner = this.fighter1;
+          this.p1RoundWins++;
+          this.fighter1.changeState(FighterState.VICTORY);
+        } else if (this.fighter2.health > this.fighter1.health) {
+          roundWinner = this.fighter2;
+          this.p2RoundWins++;
+          this.fighter2.changeState(FighterState.VICTORY);
         } else {
-          this.round += 1;
-          this.startRound();
+          // Double Draw
+          this.p1RoundWins++;
+          this.p2RoundWins++;
         }
-      }, 2500);
-    }
-  }
-
-  checkTimeOut() {
-    this.state = 'ko';
-    const roundWinner = this.p1.health >= this.p2.health ? this.p1 : this.p2;
-    roundWinner.roundsWon += 1;
-    this.message = 'TIME UP!';
-    setTimeout(() => {
-      if (this.p1.roundsWon >= 2 || this.p2.roundsWon >= 2) {
-        this.state = 'victory';
-        this.winner = this.p1.roundsWon >= 2 ? 'PLAYER 1 (KAGE)' : 'PLAYER 2 (TITAN)';
-        this.message = `${this.winner} WINS!`;
-      } else {
-        this.round += 1;
-        this.startRound();
       }
-    }, 2500);
+
+      this.onRoundEndCallbacks.forEach(cb => cb({
+        round: this.currentRound,
+        winner: roundWinner,
+        p1Wins: this.p1RoundWins,
+        p2Wins: this.p2RoundWins,
+        timeOut
+      }));
+    }
   }
 }
