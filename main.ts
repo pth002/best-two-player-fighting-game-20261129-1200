@@ -1,45 +1,73 @@
-/**
- * CYBER STRIKE: Neon Duel - make.fun game deliverable packager
- * Authorship: generated and structured by autonomous game agent
- */
-import { cpSync, existsSync, mkdirSync, writeFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+// Fighting Game Bundle Publisher
+import * as fileSystem from 'node:fs';
+import * as pathSystem from 'node:path';
+import * as urlSystem from 'node:url';
 import { buildDossier, type DossierCaps } from './vendor/makefun-game.ts';
 
-const rootDir = fileURLToPath(new URL('.', import.meta.url));
-const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+interface BundlePipelineOptions {
+  sourceDirectory: string;
+  targetDirectory: string;
+}
 
-function ensureDirectory(dir: string): void {
-  if (!existsSync(dir)) {
-    mkdirSync(dir, { recursive: true });
+class GameBundlePublisher {
+  private readonly sourceDir: string;
+  private readonly targetDir: string;
+
+  constructor(opts: BundlePipelineOptions) {
+    this.sourceDir = opts.sourceDirectory;
+    this.targetDir = opts.targetDirectory;
+  }
+
+  public prepareDestination(): void {
+    if (!fileSystem.existsSync(this.targetDir)) {
+      fileSystem.mkdirSync(this.targetDir, { recursive: true });
+    }
+  }
+
+  public transferAssets(): void {
+    const gameSource = pathSystem.join(this.sourceDir, 'game');
+    const gameTarget = pathSystem.join(this.targetDir, 'game');
+    fileSystem.cpSync(gameSource, gameTarget, { recursive: true });
+
+    const screenshotsSource = pathSystem.join(this.sourceDir, 'screenshots');
+    const screenshotsTarget = pathSystem.join(this.targetDir, 'screenshots');
+    fileSystem.mkdirSync(screenshotsTarget, { recursive: true });
+
+    if (fileSystem.existsSync(screenshotsSource)) {
+      fileSystem.cpSync(screenshotsSource, screenshotsTarget, { recursive: true });
+    }
+  }
+
+  public generateManifest(): void {
+    const limitsConfig: DossierCaps = {
+      text_max_bytes: 160 * 1024,
+      screenshots: {
+        max: 4,
+        max_bytes: 256 * 1024,
+      },
+      game_max_files: 993,
+      game_max_bytes: 48 * 1024 * 1024,
+      game_path_max_bytes: 1000,
+    };
+
+    const manifestData = buildDossier(this.targetDir, limitsConfig);
+    const destinationPath = pathSystem.join(this.targetDir, 'dossier.json');
+    fileSystem.writeFileSync(destinationPath, manifestData);
+  }
+
+  public executePipeline(): void {
+    this.prepareDestination();
+    this.transferAssets();
+    this.generateManifest();
   }
 }
 
-function packageGameDeliverables(): void {
-  ensureDirectory(outputDir);
-  const gameSrc = join(rootDir, 'game');
-  const gameDest = join(outputDir, 'game');
-  cpSync(gameSrc, gameDest, { recursive: true });
+const currentFileDir = pathSystem.dirname(urlSystem.fileURLToPath(import.meta.url));
+const resolvedTarget = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
-  const screenshotsSrc = join(rootDir, 'screenshots');
-  const screenshotsDest = join(outputDir, 'screenshots');
-  ensureDirectory(screenshotsDest);
-  if (existsSync(screenshotsSrc)) {
-    cpSync(screenshotsSrc, screenshotsDest, { recursive: true });
-  }
+const publisher = new GameBundlePublisher({
+  sourceDirectory: currentFileDir,
+  targetDirectory: resolvedTarget,
+});
 
-  const limits: DossierCaps = {
-    text_max_bytes: 163840,
-    screenshots: { max: 4, max_bytes: 262144 },
-    game_max_files: 993,
-    game_max_bytes: 50331648,
-    game_path_max_bytes: 1000,
-  };
-
-  const dossierManifest = buildDossier(outputDir, limits);
-  writeFileSync(join(outputDir, 'dossier.json'), dossierManifest);
-  console.log('Successfully generated dossier manifest for Cyber Strike');
-}
-
-packageGameDeliverables();
+publisher.executePipeline();
