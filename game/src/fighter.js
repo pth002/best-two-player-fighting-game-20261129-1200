@@ -80,7 +80,7 @@ export class Fighter {
     this.vx = 0;
     this.vy = 0;
     this.speed = options.speed ?? 4.8;
-    this.jumpForce = options.jumpForce ?? -13.5;
+    this.jumpForce = options.jumpForce ?? -13.8; // Tuned jump velocity for crisper aerial arc
     this.gravity = options.gravity ?? 0.65;
     this.facing = options.facing ?? 1; // 1 = facing right, -1 = facing left
 
