@@ -1,253 +1,398 @@
-// Fighter entity class v1.0.3 - Fine-tuned collision boxes and hitstop feel
-import {
-  FLOOR_Y, GRAVITY, MAX_HEALTH, MAX_SUPER, WIDTH,
-  FIGHTER_KAGE, FIGHTER_TITAN,
-  STATE_IDLE, STATE_WALK, STATE_JUMP, STATE_CROUCH, STATE_GUARD,
-  STATE_JAB, STATE_KICK, STATE_SPECIAL, STATE_HITSTUN, STATE_KNOCKDOWN, STATE_VICTORY
-} from './config.js';
-import { playSound } from './audio.js';
+/**
+ * Cyber Clash - Core Fighter Engine Module
+ * Represents a character in the combat arena with physics, state machine,
+ * attack frame data, hitboxes/hurtboxes, hitstun, and combo mechanics.
+ */
+
+export const FighterState = {
+  IDLE: 'idle',
+  WALK_FORWARD: 'walk_forward',
+  WALK_BACK: 'walk_back',
+  JUMP: 'jump',
+  CROUCH: 'crouch',
+  ATTACK_LIGHT: 'attack_light',
+  ATTACK_HEAVY: 'attack_heavy',
+  ATTACK_SPECIAL: 'attack_special',
+  BLOCK: 'block',
+  HIT: 'hit',
+  KNOCKDOWN: 'knockdown',
+  VICTORY: 'victory',
+  DEFEAT: 'defeat'
+};
+
+export const AttackData = {
+  [FighterState.ATTACK_LIGHT]: {
+    name: 'Cyber Jab',
+    startup: 4,
+    active: 4,
+    recovery: 8,
+    damage: 6,
+    meterGain: 5,
+    hitstun: 14,
+    blockstun: 8,
+    knockback: { x: 3.5, y: 0 },
+    hitbox: { offsetX: 35, offsetY: -55, width: 35, height: 20 },
+    canCancelInto: [FighterState.ATTACK_HEAVY, FighterState.ATTACK_SPECIAL]
+  },
+  [FighterState.ATTACK_HEAVY]: {
+    name: 'Plasma Slash',
+    startup: 9,
+    active: 6,
+    recovery: 16,
+    damage: 16,
+    meterGain: 12,
+    hitstun: 22,
+    blockstun: 12,
+    knockback: { x: 7.0, y: -2.0 },
+    hitbox: { offsetX: 42, offsetY: -60, width: 50, height: 32 },
+    canCancelInto: [FighterState.ATTACK_SPECIAL]
+  },
+  [FighterState.ATTACK_SPECIAL]: {
+    name: 'Overdrive Surge',
+    startup: 12,
+    active: 8,
+    recovery: 22,
+    damage: 28,
+    meterCost: 35,
+    meterGain: 0,
+    hitstun: 30,
+    blockstun: 16,
+    knockback: { x: 11.0, y: -6.5 },
+    hitbox: { offsetX: 48, offsetY: -70, width: 65, height: 50 },
+    canCancelInto: []
+  }
+};
 
 export class Fighter {
-  constructor(id, type, x, facing) {
-    this.id = id; // 1 or 2
-    this.type = type; // 'kage' or 'titan'
-    this.x = x;
-    this.y = FLOOR_Y;
+  constructor(options = {}) {
+    this.id = options.id || 'p1';
+    this.name = options.name || 'Striker-01';
+    this.palette = options.palette || {
+      primary: '#00f0ff',
+      secondary: '#ff0077',
+      glow: '#00ffff'
+    };
+
+    // Position & Spatial Physics
+    this.x = options.x ?? 200;
+    this.y = options.y ?? 420;
+    this.groundY = options.groundY ?? 420;
     this.vx = 0;
     this.vy = 0;
-    this.facing = facing; // 1 (right) or -1 (left)
-    this.state = STATE_IDLE;
-    this.stateTimer = 0;
-    this.health = MAX_HEALTH;
-    this.lagHealth = MAX_HEALTH;
-    this.superMeter = 20;
-    this.roundsWon = 0;
-    this.combo = 0;
+    this.speed = options.speed ?? 4.8;
+    this.jumpForce = options.jumpForce ?? -13.5;
+    this.gravity = options.gravity ?? 0.65;
+    this.facing = options.facing ?? 1; // 1 = facing right, -1 = facing left
+
+    // Body Dimensions for Hurtboxes
+    this.width = 46;
+    this.height = 92;
+
+    // Vitals & Stats
+    this.maxHealth = options.maxHealth ?? 100;
+    this.health = this.maxHealth;
+    this.maxMeter = 100;
+    this.meter = options.startMeter ?? 20;
+
+    // State Machine
+    this.state = FighterState.IDLE;
+    this.stateFrame = 0;
+    this.isGrounded = true;
+    this.isBlocking = false;
+    this.hitstunFrames = 0;
+    this.blockstunFrames = 0;
+    this.hasHitCurrentAttack = false;
+
+    // Combos & Scoring
+    this.comboHits = 0;
+    this.comboDamage = 0;
     this.comboTimer = 0;
-    this.isGuarding = false;
-    this.hitstop = 0;
 
-    // Dimensions
-    this.width = type === FIGHTER_KAGE ? 48 : 58;
-    this.height = type === FIGHTER_KAGE ? 96 : 108;
-    this.speed = type === FIGHTER_KAGE ? 4.8 : 3.6;
+    // Input buffer
+    this.inputBuffer = [];
+    this.opponent = null;
   }
 
-  update(inputs, opponent, spawnProjectile) {
-    if (this.hitstop > 0) {
-      this.hitstop -= 1;
-      return;
-    }
-
-    this.stateTimer += 1;
-    if (this.comboTimer > 0) {
-      this.comboTimer -= 1;
-      if (this.comboTimer === 0) this.combo = 0;
-    }
-
-    // Health lag bar catchup
-    if (this.lagHealth > this.health) {
-      this.lagHealth -= 0.5;
-    }
-
-    // Facing direction auto-align when idle/walk
-    if (this.state === STATE_IDLE || this.state === STATE_WALK) {
-      this.facing = this.x < opponent.x ? 1 : -1;
-    }
-
-    // State machine updates
-    switch (this.state) {
-      case STATE_IDLE:
-      case STATE_WALK:
-        this.handleMovement(inputs);
-        this.handleAttacks(inputs, spawnProjectile);
-        break;
-
-      case STATE_JUMP:
-        this.vy += GRAVITY;
-        this.y += this.vy;
-        this.x += this.vx;
-        if (this.y >= FLOOR_Y) {
-          this.y = FLOOR_Y;
-          this.vy = 0;
-          this.vx = 0;
-          this.state = STATE_IDLE;
-        }
-        break;
-
-      case STATE_CROUCH:
-      case STATE_GUARD:
-        if (!inputs.crouch && !inputs.guard) this.state = STATE_IDLE;
-        this.handleAttacks(inputs, spawnProjectile);
-        break;
-
-      case STATE_JAB:
-        if (this.stateTimer >= (this.type === FIGHTER_KAGE ? 14 : 18)) {
-          this.state = STATE_IDLE;
-        }
-        break;
-
-      case STATE_KICK:
-        if (this.stateTimer >= (this.type === FIGHTER_KAGE ? 22 : 28)) {
-          this.state = STATE_IDLE;
-        }
-        break;
-
-      case STATE_SPECIAL:
-        if (this.stateTimer >= 32) {
-          this.state = STATE_IDLE;
-        }
-        break;
-
-      case STATE_HITSTUN:
-        this.x += this.vx;
-        this.vx *= 0.85;
-        if (this.stateTimer >= 16) {
-          this.state = STATE_IDLE;
-          this.vx = 0;
-        }
-        break;
-
-      case STATE_KNOCKDOWN:
-        this.x += this.vx;
-        this.vy += GRAVITY;
-        this.y += this.vy;
-        if (this.y >= FLOOR_Y) {
-          this.y = FLOOR_Y;
-          this.vy = 0;
-          this.vx *= 0.6;
-        }
-        if (this.stateTimer >= 45) {
-          this.state = STATE_IDLE;
-        }
-        break;
-    }
-
-    // Stage boundary clamps
-    this.x = Math.max(50, Math.min(WIDTH - 50, this.x));
-  }
-
-  handleMovement(inputs) {
-    this.isGuarding = false;
-    if (inputs.jump && this.y >= FLOOR_Y) {
-      this.state = STATE_JUMP;
-      this.vy = -16;
-      this.vx = (inputs.right ? 1 : inputs.left ? -1 : 0) * this.speed;
-      return;
-    }
-
-    if (inputs.crouch || inputs.guard) {
-      this.state = STATE_GUARD;
-      this.isGuarding = true;
-      this.vx = 0;
-      return;
-    }
-
-    if (inputs.left) {
-      this.vx = -this.speed;
-      this.state = STATE_WALK;
-      // Auto-guard if holding back away from opponent
-      if (this.facing === 1) this.isGuarding = true;
-    } else if (inputs.right) {
-      this.vx = this.speed;
-      this.state = STATE_WALK;
-      if (this.facing === -1) this.isGuarding = true;
-    } else {
-      this.vx = 0;
-      this.state = STATE_IDLE;
-    }
-
-    this.x += this.vx;
-  }
-
-  handleAttacks(inputs, spawnProjectile) {
-    if (inputs.jab) {
-      this.state = STATE_JAB;
-      this.stateTimer = 0;
-      this.vx = 0;
-      playSound('jab');
-    } else if (inputs.kick) {
-      this.state = STATE_KICK;
-      this.stateTimer = 0;
-      this.vx = 0;
-      playSound('kick');
-    } else if (inputs.special) {
-      this.state = STATE_SPECIAL;
-      this.stateTimer = 0;
-      this.vx = 0;
-      playSound('special');
-      if (spawnProjectile) {
-        const projX = this.x + (this.width / 2 + 10) * this.facing;
-        const projY = this.y - this.height * 0.6;
-        spawnProjectile(this.id, projX, projY, this.facing, this.type === FIGHTER_KAGE ? 'shuriken' : 'magma');
-      }
-    }
+  setOpponent(otherFighter) {
+    this.opponent = otherFighter;
   }
 
   getHurtbox() {
-    const crouchFactor = this.state === STATE_CROUCH || this.state === STATE_GUARD ? 0.7 : 1.0;
-    const h = this.height * crouchFactor;
     return {
       x: this.x - this.width / 2,
-      y: this.y - h,
-      w: this.width,
-      h: h
+      y: this.y - this.height,
+      width: this.width,
+      height: this.height
     };
   }
 
   getHitbox() {
-    if (this.state === STATE_JAB && this.stateTimer >= 4 && this.stateTimer <= 9) {
-      const reach = this.type === FIGHTER_KAGE ? 42 : 36;
-      return {
-        x: this.facing === 1 ? this.x + 10 : this.x - 10 - reach,
-        y: this.y - this.height * 0.72,
-        w: reach,
-        h: 22,
-        damage: 8,
-        type: 'jab'
-      };
-    }
+    const atk = AttackData[this.state];
+    if (!atk) return null;
 
-    if (this.state === STATE_KICK && this.stateTimer >= 7 && this.stateTimer <= 14) {
-      const reach = this.type === FIGHTER_KAGE ? 58 : 50;
-      return {
-        x: this.facing === 1 ? this.x + 10 : this.x - 10 - reach,
-        y: this.y - this.height * 0.55,
-        w: reach,
-        h: 26,
-        damage: 16,
-        type: 'kick'
-      };
-    }
+    // Check if attack is currently active
+    const isActive = this.stateFrame >= atk.startup && this.stateFrame < (atk.startup + atk.active);
+    if (!isActive) return null;
 
-    return null;
+    const hb = atk.hitbox;
+    const boxX = this.facing === 1
+      ? this.x + hb.offsetX
+      : this.x - hb.offsetX - hb.width;
+
+    return {
+      x: boxX,
+      y: this.y + hb.offsetY,
+      width: hb.width,
+      height: hb.height,
+      attack: atk
+    };
   }
 
-  receiveHit(damage, hitType, attackerX, isKnockdown = false) {
-    if (this.isGuarding) {
-      const guardedDamage = Math.max(1, Math.floor(damage * 0.2));
-      this.health = Math.max(0, this.health - guardedDamage);
-      this.superMeter = Math.min(MAX_SUPER, this.superMeter + 4);
-      this.hitstop = 3;
-      playSound('block');
-      return { blocked: true, damage: guardedDamage };
+  update(inputs = {}) {
+    this.stateFrame++;
+
+    // Decay combo counter if inactive
+    if (this.comboTimer > 0) {
+      this.comboTimer--;
+      if (this.comboTimer <= 0) {
+        this.comboHits = 0;
+        this.comboDamage = 0;
+      }
+    }
+
+    // Facing direction auto-lock to opponent if not attacking or in hitstun
+    if (this.opponent && this.canTurn()) {
+      if (this.x < this.opponent.x) {
+        this.facing = 1;
+      } else if (this.x > this.opponent.x) {
+        this.facing = -1;
+      }
+    }
+
+    // Process State updates
+    this.handleStateLogic(inputs);
+
+    // Apply Physics
+    this.applyPhysics();
+  }
+
+  canTurn() {
+    return (
+      this.state === FighterState.IDLE ||
+      this.state === FighterState.WALK_FORWARD ||
+      this.state === FighterState.WALK_BACK ||
+      this.state === FighterState.CROUCH
+    );
+  }
+
+  canCancel() {
+    const atk = AttackData[this.state];
+    if (!atk) return false;
+    // Allow cancels during active or recovery if attack connected
+    return this.hasHitCurrentAttack && this.stateFrame >= (atk.startup + 1);
+  }
+
+  handleStateLogic(inputs) {
+    // Hitstun and Knockdown recovery
+    if (this.state === FighterState.HIT) {
+      this.hitstunFrames--;
+      if (this.hitstunFrames <= 0) {
+        this.changeState(FighterState.IDLE);
+      }
+      return;
+    }
+
+    if (this.state === FighterState.KNOCKDOWN) {
+      if (this.stateFrame > 35) {
+        this.changeState(FighterState.IDLE);
+      }
+      return;
+    }
+
+    // Blockstun recovery
+    if (this.state === FighterState.BLOCK) {
+      this.blockstunFrames--;
+      if (this.blockstunFrames <= 0) {
+        this.changeState(FighterState.IDLE);
+      }
+      return;
+    }
+
+    // Attack state life cycle
+    if (this.isAttacking()) {
+      const atk = AttackData[this.state];
+      const totalFrames = atk.startup + atk.active + atk.recovery;
+
+      // Check attack cancel options
+      if (this.canCancel()) {
+        if (inputs.special && atk.canCancelInto.includes(FighterState.ATTACK_SPECIAL)) {
+          if (this.meter >= AttackData[FighterState.ATTACK_SPECIAL].meterCost) {
+            this.executeAttack(FighterState.ATTACK_SPECIAL);
+            return;
+          }
+        }
+        if (inputs.heavy && atk.canCancelInto.includes(FighterState.ATTACK_HEAVY)) {
+          this.executeAttack(FighterState.ATTACK_HEAVY);
+          return;
+        }
+      }
+
+      if (this.stateFrame >= totalFrames) {
+        this.changeState(this.isGrounded ? FighterState.IDLE : FighterState.JUMP);
+      }
+      return;
+    }
+
+    // Grounded action branch
+    if (this.isGrounded) {
+      // Attacks
+      if (inputs.special && this.meter >= AttackData[FighterState.ATTACK_SPECIAL].meterCost) {
+        this.executeAttack(FighterState.ATTACK_SPECIAL);
+        return;
+      }
+      if (inputs.heavy) {
+        this.executeAttack(FighterState.ATTACK_HEAVY);
+        return;
+      }
+      if (inputs.light) {
+        this.executeAttack(FighterState.ATTACK_LIGHT);
+        return;
+      }
+
+      // Jump
+      if (inputs.up) {
+        this.vy = this.jumpForce;
+        this.isGrounded = false;
+        this.changeState(FighterState.JUMP);
+        if (inputs.right) this.vx = this.speed * 0.85;
+        else if (inputs.left) this.vx = -this.speed * 0.85;
+        return;
+      }
+
+      // Crouch & Block
+      if (inputs.down) {
+        this.vx = 0;
+        this.changeState(FighterState.CROUCH);
+        return;
+      }
+
+      // Walk / Block (Hold away from opponent)
+      const movingAway = (this.facing === 1 && inputs.left) || (this.facing === -1 && inputs.right);
+      const movingToward = (this.facing === 1 && inputs.right) || (this.facing === -1 && inputs.left);
+
+      if (movingToward) {
+        this.vx = this.facing * this.speed;
+        this.changeState(FighterState.WALK_FORWARD);
+      } else if (movingAway) {
+        this.vx = -this.facing * (this.speed * 0.65);
+        this.isBlocking = true;
+        this.changeState(FighterState.WALK_BACK);
+      } else {
+        this.vx = 0;
+        this.isBlocking = false;
+        this.changeState(FighterState.IDLE);
+      }
+    } else {
+      // Airborne attacks
+      if (inputs.heavy) {
+        this.executeAttack(FighterState.ATTACK_HEAVY);
+      } else if (inputs.light) {
+        this.executeAttack(FighterState.ATTACK_LIGHT);
+      }
+    }
+  }
+
+  executeAttack(attackType) {
+    const atk = AttackData[attackType];
+    if (atk.meterCost) {
+      this.meter = Math.max(0, this.meter - atk.meterCost);
+    }
+    this.hasHitCurrentAttack = false;
+    this.changeState(attackType);
+  }
+
+  isAttacking() {
+    return (
+      this.state === FighterState.ATTACK_LIGHT ||
+      this.state === FighterState.ATTACK_HEAVY ||
+      this.state === FighterState.ATTACK_SPECIAL
+    );
+  }
+
+  changeState(newState) {
+    if (this.state === newState) return;
+    this.state = newState;
+    this.stateFrame = 0;
+    if (!this.isAttacking()) {
+      this.hasHitCurrentAttack = false;
+    }
+  }
+
+  applyPhysics() {
+    this.x += this.vx;
+    this.y += this.vy;
+
+    // Gravity
+    if (!this.isGrounded) {
+      this.vy += this.gravity;
+      if (this.y >= this.groundY) {
+        this.y = this.groundY;
+        this.vy = 0;
+        this.isGrounded = true;
+        if (this.state === FighterState.JUMP) {
+          this.changeState(FighterState.IDLE);
+        }
+      }
+    }
+
+    // Arena horizontal bounds
+    const arenaMinX = 50;
+    const arenaMaxX = 750;
+    if (this.x < arenaMinX) this.x = arenaMinX;
+    if (this.x > arenaMaxX) this.x = arenaMaxX;
+  }
+
+  takeHit(damage, hitstun, knockback, isBlocked = false) {
+    if (isBlocked) {
+      const chipDamage = Math.floor(damage * 0.15);
+      this.health = Math.max(0, this.health - chipDamage);
+      this.blockstunFrames = Math.floor(hitstun * 0.6);
+      this.vx = (this.facing === 1 ? -1 : 1) * (knockback.x * 0.5);
+      this.changeState(FighterState.BLOCK);
+      this.gainMeter(3);
+      return { blocked: true, damage: chipDamage };
     }
 
     this.health = Math.max(0, this.health - damage);
-    this.superMeter = Math.min(MAX_SUPER, this.superMeter + 8);
-    this.hitstop = 5;
-    this.stateTimer = 0;
-    const knockDir = this.x > attackerX ? 1 : -1;
+    this.hitstunFrames = hitstun;
+    this.vx = (this.facing === 1 ? -1 : 1) * knockback.x;
+    this.vy = knockback.y;
 
-    if (isKnockdown || this.health <= 0) {
-      this.state = STATE_KNOCKDOWN;
-      this.vx = knockDir * 6;
-      this.vy = -8;
-    } else {
-      this.state = STATE_HITSTUN;
-      this.vx = knockDir * 3.5;
+    if (knockback.y < 0) {
+      this.isGrounded = false;
     }
 
+    if (this.health <= 0) {
+      this.changeState(FighterState.DEFEAT);
+    } else if (knockback.y <= -4) {
+      this.changeState(FighterState.KNOCKDOWN);
+    } else {
+      this.changeState(FighterState.HIT);
+    }
+
+    this.gainMeter(5);
     return { blocked: false, damage };
+  }
+
+  registerSuccessfulHit(attack) {
+    this.hasHitCurrentAttack = true;
+    this.comboHits++;
+    this.comboDamage += attack.damage;
+    this.comboTimer = 60; // 1 second combo window
+    this.gainMeter(attack.meterGain);
+  }
+
+  gainMeter(amount) {
+    this.meter = Math.min(this.maxMeter, this.meter + amount);
   }
 }
